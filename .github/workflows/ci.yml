@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  qc-tool:
+    name: QC tool self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pillow
+
+      - name: Syntax-check the QC tool
+        run: python -m py_compile tools/qc_check.py
+
+      - name: Generate spec-compliant fixtures
+        run: |
+          python - <<'EOF'
+          from PIL import Image
+          from pathlib import Path
+          d = Path("fixtures")
+          d.mkdir(exist_ok=True)
+          # Pure-white 2000x2000 main image (corners exactly 255,255,255)
+          Image.new("RGB", (2000, 2000), (255, 255, 255)).save(d / "Main_Image_Test.jpg")
+          # A+ desktop / mobile at spec
+          Image.new("RGB", (1464, 625), (40, 20, 60)).save(d / "APlus_Desktop_Test.jpg")
+          Image.new("RGB", (1200, 900), (40, 20, 60)).save(d / "APlus_Mobile_Test.jpg")
+          print("fixtures ready")
+          EOF
+
+      - name: QC must pass on compliant fixtures
+        run: python tools/qc_check.py fixtures
+
+      - name: QC must FAIL on a 249-corner image (the original incident)
+        run: |
+          python - <<'EOF'
+          from PIL import Image
+          # The exact failure from the incident log: corners at 249, not 255.
+          Image.new("RGB", (2000, 2000), (249, 249, 249)).save("fixtures/Main_Image_Bad.jpg")
+          EOF
+          if python tools/qc_check.py fixtures; then
+            echo "ERROR: QC passed a non-compliant image — the rubber stamp is back."
+            exit 1
+          else
+            echo "Correctly rejected: threshold equals the spec."
+          fi
+
+  docs:
+    name: Docs integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check internal links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --no-progress './**/*.md'
+          fail: true
+
+      - name: Required files present
+        run: |
+          for f in README.md LICENSE docs/01-freshness.md docs/02-claim-discipline.md \
+                   docs/03-project-state.md docs/04-decision-boundaries.md \
+                   docs/05-uncertainty.md docs/06-effort-budgeting.md \
+                   templates/claim-ledger.md templates/project-manifest.md \
+                   templates/decision-sheet.md examples/incidents.md; do
+            test -f "$f" || { echo "MISSING: $f"; exit 1; }
+          done
+          echo "All required files present."
